@@ -1,0 +1,31 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# --- Virtualenv (1.5GB, machine-specific; recreate from requirements.txt) ---
+.venv/
+venv/
+env/
+
+# --- Training artifacts (large): recreate with train_*.py ---
+checkpoints/
+logs/
+weights/
+*.log
+*.npy
+
+# --- Demo videos: keep only ad_l1a_demo.mp4 for the README ---
+ad_minatar_breakout.mp4
+ad_demo.mp4
+*.gif
+
+# --- Paper PDF (copyright; do not upload) ---
+*.pdf
+
+# --- macOS / editor ---
+.DS_Store
+.claude/
+.idea/
+.vscode/

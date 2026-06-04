@@ -1,0 +1,7 @@
+# Python 3.11
+# 建議：python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+tensorflow==2.15.1
+numpy==1.26.4
+matplotlib==3.10.9
+MinAtar==1.0.15
+tqdm==4.67.3
