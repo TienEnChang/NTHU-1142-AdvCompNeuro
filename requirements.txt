@@ -5,3 +5,5 @@ numpy==1.26.4
 matplotlib==3.10.9
 MinAtar==1.0.15
 tqdm==4.67.3
+# CartPole task (V1) needs gymnasium classic-control
+gymnasium[classic-control]==0.29.1

@@ -16,9 +16,7 @@ weights/
 *.log
 *.npy
 
-# --- Demo videos: keep only ad_l1a_demo.mp4 for the README ---
-ad_minatar_breakout.mp4
-ad_demo.mp4
+# --- Recorded GIFs (mp4 demos under videos/ are kept) ---
 *.gif
 
 # --- Paper PDF (copyright; do not upload) ---

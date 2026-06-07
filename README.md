@@ -1,55 +1,156 @@
-# Artificial Dopamine — Firing-Rate 版本
+# Artificial Dopamine — Firing-Rate Model (L1b)
 
-把論文 **"Temporal-Difference Learning Using Distributed Error Signals"** (Guan et al., NeurIPS 2024) 的 *Artificial Dopamine (AD)* 深度 Q 學習網路，改造成更仿生的 **firing-rate model**。
+A **biologically-motivated firing-rate** reimplementation of the *Artificial
+Dopamine* (AD) distributed-TD deep Q-learning algorithm from
+**Guan et al., "Temporal-Difference Learning Using Distributed Error Signals",
+NeurIPS 2024** (PDF in repo root).
 
-AD 的核心特色（本專案完整保留）：
-- **分散式 TD error**：每一層都有自己的局部 TD error δ[l]（像多巴胺一樣的局部 RPE），不是全網共用一個誤差。
-- **不做跨層反向傳播 / 不做 BPTT**：靠 `stop_gradient` 切斷跨層與跨時間的梯度，各層只更新自己的權重。
-- **forward-in-time 連接**：上層「前一刻」的活動往下餵給下層。
+This project takes AD's defining idea — **distributed, per-layer TD errors with
+no cross-layer backpropagation** — and replaces the paper's instantaneous ReLU
+units with **leaky-integrator rate neurons whose membrane potential persists
+across timesteps** (the "L1b" firing-rate model). The dynamics itself becomes
+the network's memory.
 
-在這之上，本專案加入 **L1a firing-rate 沉降動態**：把原本瞬間的 `h = relu(W_in·x)`，換成有時間常數 τ 的 leaky-integrator，逐步沉降到 firing rate。
+> This document is intended to be self-contained so a human **or another AI** can
+> understand the whole project from it alone.
 
 ---
 
-## Firing-rate cell 在做什麼
+## 1. What is from the paper vs. what is our extension
+
+The paper's *only* biological claim is the **distributed/local error signal**
+(dopamine analogy) and the absence of cross-layer backprop / BPTT. Everything
+about firing-rate dynamics is **our addition**.
+
+| Aspect | In the paper? |
+|---|---|
+| Per-layer local TD error (distributed "dopamine"), no cross-layer backprop, no BPTT | ✅ **this is the paper** |
+| Attention-style per-action Q readout; forward-in-time top→down connections | ✅ paper |
+| Weight updates by gradient descent (per layer), Adam/MSE | ✅ paper |
+| **Firing-rate leaky-integrator neurons with time constant τ (L1b)** | ❌ our extension |
+| Three-factor Hebbian plasticity / eligibility traces / explicit DA neurons | ❌ not in paper (paper lists Hebbian only as *future work*) |
+| Dale's law (E/I), divisive normalization, winner-take-all, synaptic delays | ❌ not in paper |
+
+Verified by full-text keyword search of the paper: it contains **0** mentions of
+"three-factor", "eligibility", "Dale", "divisive", "winner-take-all", "spiking",
+"membrane", or "time constant". "Hebbian" appears only in related/future work.
+
+---
+
+## 2. The L1b firing-rate neuron
+
+Each hidden unit is a **leaky integrator** (Wilson–Cowan style rate model). Per
+environment step `t`:
 
 ```
-原版 (瞬間):   h = relu(W_in · x)
-
-L1a (沉降):    drive = W_in · x                       # 突觸輸入電流 (pre-activation)
-               r ← 0
-               重複 K 次:  r ← r + (dt/τ)·(-r + relu(drive))   # leaky integrator 沉降
-               h = r                                  # 沉降後的 firing rate (≥0)
-
-讀出:          Q̂(s,a) = tanh(W_att · x)ᵀ · h          # 每個 action 一組 attention 與 h 點積
+drive_t = W_in · x_t                                    # synaptic input current
+f_t     = relu(drive_t)                                 # threshold-linear f-I curve (rate ≥ 0), optional cap r_max
+r_t     = r_{t-1} + (dt/τ) · (-r_{t-1} + f_t)           # leaky integrator; r PERSISTS across t
+h_t     = norm(r_t)                                     # (optional) rate used for readout
 ```
 
-兩個關鍵設計（見 `v0/agent.py` 的 `attention_ad_cell`）：
+Two key properties:
 
-1. **兩個不同的「軸」**
-   - **軸 1（層 layer，`l=1..L`）**：網路深度，每層有自己的 δ[l]。
-   - **軸 2（沉降微步 settling step，`k=1..K`）**：同一層、同一時刻內，firing rate 從 0 暖機爬升的過程。這是 firing-rate 版新增的內層迴圈。
-2. **梯度只穿過最後一個沉降微步**：前 `K-1` 步用 `stop_gradient` 凍住，避免對 ODE 解算器做 BPTT；各層仍各自保有自己的梯度（軸 1 不受影響）。
+1. **Persistent membrane state = memory.** `r` is carried forward through the
+   sequence rollout instead of being reset each step. A short observation window
+   plus this persistence gives the network temporal memory.
+2. **No BPTT.** Between timesteps `r` is wrapped in `stop_gradient`, so gradients
+   never flow backward through time — consistent with AD's "distributed local
+   error, no backprop" discipline. Gradient flows only through the current step's
+   weights.
 
-向後相容：`n_settle=1, dt_over_tau=1.0` 時，`r = relu(W_in·x)`，與原版逐位元等價。
+The single dynamics knob is **`dt_over_tau` = dt/τ** (default **0.5**):
+- 0.5 → τ ≈ 2 steps, the membrane keeps 50% of its state per step (memory ≈ last
+  2–3 steps).
+- Smaller → longer memory; larger → shorter. Tune with `--dt_over_tau`.
 
----
-
-## 每一層的神經元 & 每層怎麼算 TD error
-
-- **每層 = `hidden_size` 個 rate 神經元 `h_l` + 自己的一組 Q 讀出 `y_l`**。
-  輸入 `x = concat([下層當下 h_{l-1}, 上層前一刻 h_{l+1}])`。
-- **每層各自吐出一整套 Q(s,a)**；選動作時取各層平均 `argmax (1/L)Σ_l Q_l`，但學習時每層用自己那套 Q。
-- **每層自己的 TD error**：
-  ```
-  Y_l = r + γ · max_{a'} Q̄_l(s', a')      # 用第 l 層自己的 target Q
-  δ_l = Y_l − Q_l(s, a)                    # 第 l 層自己的「多巴胺」
-  loss = Σ_l Huber(δ_l)                    # 相加後 minimize；因 stop_gradient，δ_l 只更新第 l 層
-  ```
+Backward note: this is the **L1b** stage. An earlier **L1a** stage (settle from
+rest each step) and a **ctrl** baseline (instant ReLU) existed but have been
+removed — this repo is L1b-only.
 
 ---
 
-## 安裝
+## 3. The Artificial Dopamine core (kept from the paper)
+
+- The network is a stack of **L AD cells** (layers). Each cell outputs both a
+  hidden rate `h[l]` and its **own full vector of Q-values** `Q[l](s, ·)`.
+- **Per-layer local TD error** (the "distributed dopamine"):
+  ```
+  Y_l = r + γ · max_a' Q̄_l(s', a')        # Q̄_l = layer l of a frozen target network
+  δ_l = Y_l − Q_l(s, a)                    # layer l's own error
+  loss = Σ_l  HuberOrMSE(δ_l)              # summed, then minimized
+  ```
+- **`stop_gradient` everywhere between layers and across time**, so the summed
+  loss decomposes into independent per-layer updates — no cross-layer backprop,
+  no BPTT. `var_list` for the optimizer is the prediction network only; the
+  target network is a periodic copy.
+- **Action selection** uses the **mean** Q over layers: `argmax_a (1/L) Σ_l Q_l(s,a)`.
+
+### AD cell internals
+A cell receives `x = concat([...])` of (all `stop_gradient`-ed):
+- `h_lower` — the **current-step** output of the layer below (obs for layer 0),
+- optional `obs` skip connection (`input_skip_connections`),
+- optional `h_prev[i]` self-recurrence (`recurrent_connections`),
+- optional `h_prev[i+1]` — the **previous-step** output of the layer above
+  (`forward_connections`, the paper's forward-in-time top→down path).
+
+Then it computes the rate `h` (Section 2) and a Q readout:
+- **`legacy` cell** (maze, MinAtar): one `tanh` weight matrix per action applied
+  to `h` (matches the paper's Figure 3 description).
+- **`attention` cell** (CartPole): multi-head `z1`/`z2` projections form
+  attention weights `w = z2ᵀz1`, normalized, `tanh`, then `w · h`.
+
+---
+
+## 4. Project structure
+
+```
+.
+├── train_eval.py        # MAIN entry: build config → env → Agent → train / greedy-eval
+├── record.py            # render a trained agent to an mp4 (reuses train_eval's config)
+├── v1/                  # the package
+│   ├── agent.py         #   Agent + the firing-rate AD cells + per-layer TD graph (the hub)
+│   ├── base.py          #   BaseModel: checkpoint save/load, checkpoint/log dir naming
+│   ├── envs.py          #   SimpleGrid (maze), MinAtar, CartPole — one shared interface
+│   ├── history.py       #   History: stacks recent frames into the input window
+│   ├── ops.py           #   linear(), clipped_error() (Huber)
+│   └── replay_memory.py #   SequenceReplayMemory: samples contiguous time windows
+├── tests/test_envs.py   # environment unit tests
+├── requirements.txt     # CPU install (TensorFlow 2.15.1, numpy 1.26, MinAtar, ...)
+├── requirements-gpu.txt # GPU install (CUDA TensorFlow; see Section 6)
+├── checkpoints/         # saved models (git-ignored)
+├── logs/                # TensorBoard event files (git-ignored)
+├── videos/              # recorded rollouts
+└── Temporal-...pdf      # the source paper (git-ignored)
+```
+
+### Module dependency graph (who imports whom)
+
+```
+        train_eval.py ───────────────┐        record.py
+            │  imports                │  imports │  imports build_config/make_env/seed_everything
+            ▼                         ▼          ▼  (single source of truth for config)
+       v1/envs.py                v1/agent.py ◀───┘ (+ v1/history.py)
+                                     │ imports
+              ┌──────────────┬───────┴───────┬──────────────────┐
+              ▼              ▼               ▼                   ▼
+         v1/base.py   v1/history.py     v1/ops.py     v1/replay_memory.py
+        (leaves: no internal imports; only numpy / tensorflow)
+
+   tests/test_envs.py ── imports ──▶ v1/envs.py
+```
+
+- `v1/agent.py` is the **hub**: it composes the four leaf modules into the network
+  and training loop.
+- `record.py` imports from `train_eval.py` on purpose, so recording uses the
+  *exact* same config/env construction as training.
+- The three environments in `v1/envs.py` share one interface
+  (`new_random_game()`, `act()`, `state`, `action_size`, `obs_dim`), which is why
+  one `Agent` runs all three tasks.
+
+---
+
+## 5. Environment setup (CPU)
 
 ```bash
 python3.11 -m venv .venv
@@ -57,69 +158,161 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## 使用
+> ⚠️ **Common pitfall:** running with the system / Anaconda `python` (e.g. TF 2.21
+> + numpy 2.x) **segfaults on `import tensorflow`**. Always use an environment
+> with the pinned stack (the project `.venv`, TF 2.15.1 + numpy 1.26.4). Check
+> with `which python` before running.
 
-### 1) 迷宮 (5×5 grid)
+All commands below assume `PYTHONPATH=.` from the repo root and an activated env.
+
+---
+
+## 6. Training on GPU (recommended for the paper-size MinAtar run)
+
+The paper's MinAtar config is large; CPU is slow (see Section 9). Use a CUDA GPU.
+
 ```bash
-# 訓練 firing-rate (L1a) 版：n_settle=5, dt/τ=0.5，存到 checkpoints/SimpleGrid-L1a
-PYTHONPATH=. python train_l1a_maze.py
+# 1. install a CUDA-enabled TensorFlow (see requirements-gpu.txt)
+pip install -r requirements-gpu.txt
 
-# 對照組（n_settle=1，等價原版瞬間 ReLU）
-PYTHONPATH=. python train_l1a_maze.py --n_settle 1 --env_name SimpleGrid-ctrl
+# 2. confirm the GPU is visible (MUST print a GPU device, else it falls back to CPU)
+python -c "import tensorflow as tf; print(tf.config.list_physical_devices('GPU'))"
 
-# 錄一段玩迷宮的影片 → ad_l1a_demo.mp4
-PYTHONPATH=. python play_l1a_demo.py
+# 3. train one seed, full paper settings
+PYTHONPATH=. python -m train_eval --task minatar --game breakout
 ```
 
-### 2) MinAtar（論文採用的迷你 Atari）
+Notes:
+- **GPU is used by default.** The code no longer force-disables CUDA. To force
+  CPU instead (e.g. on macOS, or to dodge driver issues), set `AD_FORCE_CPU=1`.
+- **RTX 50-series (Blackwell, compute capability sm_120)** needs a recent
+  TensorFlow built against **CUDA 12.8 / cuDNN 9**. `tensorflow==2.15.1` will NOT
+  use a 50-series GPU. Install a Blackwell-capable build (e.g.
+  `pip install "tensorflow[and-cuda]"` at a recent version) and verify with step 2.
+- **Replay RAM:** the paper buffer (`5e6` float32 obs) needs ≈ **8 GB system RAM**
+  (not VRAM). On a low-RAM machine pass `--memory_size 1000000` (≈ 1.6 GB).
+- **Resumable:** training saves the global step; rerunning the *same* command
+  resumes from the latest checkpoint automatically.
+- Benchmark before committing hours: `--max_step 50000`, read the tqdm it/s, then
+  extrapolate to 5e6.
+
+---
+
+## 7. Train / Evaluate / Record (all tasks)
+
 ```bash
-# 訓練（breakout / space_invaders / freeway / seaquest / asterix）
-PYTHONPATH=. python minatar_main.py --game breakout --max_step 500000
+# Train (defaults below are baked per task in configure_for_task)
+PYTHONPATH=. python -m train_eval --task maze
+PYTHONPATH=. python -m train_eval --task minatar --game breakout
+PYTHONPATH=. python -m train_eval --task cartpole
 
-# 載入權重評估
-PYTHONPATH=. python minatar_main.py --game breakout --play
+# Greedy evaluation of a saved checkpoint
+PYTHONPATH=. python -m train_eval --task minatar --game breakout --play --episodes 50
 
-# 錄影 → ad_minatar_<game>.mp4
-PYTHONPATH=. python play_minatar_demo.py --game breakout --episodes 4
+# Record an mp4 (written under videos/)
+PYTHONPATH=. python -m record --task minatar --game breakout --episodes 3 --max_steps 500 --output minatar_breakout_l1b.mp4
 ```
+
+Useful overrides: `--max_step`, `--memory_size`, `--batch_size`, `--context_size`,
+`--dt_over_tau`, `--learn_start`, `--net_arch 400 200 200`, `--seed`,
+`--hidden_norm {rms,layer,none}`, `--optimizer {rmsprop,adam}`,
+`--loss_type {huber,mse}`, and `--game {breakout,space_invaders,freeway,seaquest,asterix}`.
 
 ---
 
-## 已驗證結果（L1a）
+## 8. Hyperparameters per task
 
-| 測試 | 設定 | 結果 |
-|------|------|------|
-| 向後相容 | `n_settle=1`（無沉降）+ 原 checkpoint | 迷宮 5/5 過關 |
-| **L1a 訓練** | `n_settle=5, dt/τ=0.5`（全新訓練） | 收斂 `avg_ep_r ≈ 0.96`（與原版同級） |
-| 貪婪評估 | 載入 L1a checkpoint | **20/20 過關，平均路徑 4.2 步**（接近最短） |
+`configure_for_task()` in `train_eval.py` sets these. MinAtar is **aligned with
+the paper (Appendix G)**; maze is a tiny sanity task; CartPole follows the paper's
+classic-control setup.
 
-> 訓練中段曾出現一次自我恢復的抖動，符合「沉降動態稍不穩」的預期；要更穩可調小 `dt/τ` 或設 `r_max`。
+| Param | maze (SimpleGrid) | **minatar (paper-aligned)** | cartpole |
+|---|---|---|---|
+| cell type | legacy | legacy | attention |
+| net_arch (cell sizes) | [64, 64] | **[400, 200, 200]** | [128, 96, 96] |
+| batch_size | 32 | **512** | 512 |
+| memory_size (replay) | 10 000 | **5 000 000** | 4 000 000 |
+| max_step | 30 000 | **5 000 000** | 4 000 000 |
+| learn_start | 500 | 5 000 | 50 000 |
+| optimizer | rmsprop | **adam** | adam |
+| loss | huber | **mse** | mse |
+| learning_rate | 2.5e-4 | **1e-4 → 3e-5 (decay)** | 2.5e-4 |
+| target update | 200 | **1 000** | 1 000 |
+| train_frequency | 4 | **4** | 2 |
+| ε end / fraction | 0.1 | **0.01 / 0.1** | 0.01 / 0.1 |
+| double_q | False | True | True |
+| hidden_norm | none | none | layer |
+| connections | forward | forward | forward + recurrent + skip |
+| dt_over_tau (L1b τ) | 0.5 | 0.5 | 0.5 |
+| context_size (window) | 3 | 3 | 10 |
+
+Deviation from paper for MinAtar: the paper uses replay `5e6` and a linear-warmup
+→ cosine LR schedule; here the buffer is configurable via `--memory_size` and the
+LR uses exponential decay from 1e-4 down to a 3e-5 floor (close approximation).
 
 ---
 
-## 檔案結構
+## 9. Training-time estimates
 
-```
-v0/
-  agent.py          # AD agent：firing-rate cell、per-layer 分散式 TD error、target net
-  environment.py    # 5×5 迷宮環境
-  minatar_env.py    # MinAtar 包裝（介面與迷宮一致）
-  History.py        # 狀態歷史堆疊
-  replay_memory.py  # experience replay
-  base.py / ops.py / utils.py
-train_l1a_maze.py   # L1a 迷宮訓練（--n_settle / --dt_over_tau 可調）
-play_l1a_demo.py    # L1a 迷宮錄影
-minatar_main.py     # MinAtar 訓練 / 評估
-play_minatar_demo.py# MinAtar 錄影
-```
+Measured on **Apple M4 CPU** with the paper-size MinAtar config: **~80–90 env-steps/s**.
 
-> `checkpoints/`、`logs/`、`.venv/`、論文 PDF 因體積/版權不納入版本控制，用上面的指令重新產生。
+| steps | CPU (M4) | notes |
+|---|---|---|
+| 1e6 | ~3.5 h | quick convergence check |
+| 2e6 | ~6.5 h | |
+| **5e6 (paper)** | **~16 h** | paper used a GPU (~5 h on an RTX 2080) |
+
+On a modern GPU the run is faster, but the nets are small (400/200/200) so the
+Python env-stepping loop is often the bottleneck — expect roughly a few hours,
+not a 10× speedup. Always benchmark with `--max_step 50000` first.
 
 ---
 
-## 仿生化路線圖
+## 10. Checkpoints, logs, resume
 
-- **L1a（已完成）**：rate 沉降動態，學習規則仍用梯度。驗證「加了時間動態還學得起來」。
-- **L1b（規劃中）**：MinAtar 上拿掉 history stacking，改用 τ 跨步持續積分當記憶（需 sequence replay）。
-- **L2**：把 δ[l] 換成顯式多巴胺神經元群 + 三因子 Hebbian + eligibility trace（完全局部、無 BP）。
-- **L3**：Dale 定律 E/I 分群、分裂式正規化、WTA 動作選擇、突觸延遲。
+- Checkpoints: `checkpoints/<env_name>/batch_<B>_lr_<lr>_ctx_<C>/model-<step>` plus a
+  `checkpoint` pointer file. The best (highest avg episode reward) is kept.
+- Logs: TensorBoard event files under `logs/<env_name>/...`.
+- Env names: `V1-SimpleGrid-fixed-L1b`, `V1-MinAtar-paper-<game>-L1b`,
+  `V1-CartPole-Paper-L1b`.
+- A prior small-net MinAtar L1b checkpoint exists at
+  `V1-MinAtar-fixed-breakout-L1b/...` (128-unit, ~320k steps, eval mean ≈ 5.7
+  over 30 eps). The new paper config writes to a **different** dir
+  (`V1-MinAtar-paper-breakout-L1b`), so it will train from scratch and not clash.
+
+---
+
+## 11. Implementation notes / fixes applied
+
+- **Checkpoint save is now TF-version-robust.** It saves to an explicit file
+  prefix `<dir>/model` (TF 2.15 vs 2.21 interpret a bare directory path
+  differently, which previously wrote files to the wrong place → "Load FAILED").
+- **TensorBoard log path fixed.** `FileWriter` now uses the absolute `log_dir`
+  directly (the old `'./%s' % abs_path` created a stray nested `Users/...` tree).
+- **GPU enabled by default** (`AD_FORCE_CPU=1` to opt out).
+- `--memory_size` flag added so the replay buffer can be sized per machine.
+
+---
+
+## 12. Status / known results
+
+- Single-seed L1b MinAtar Breakout (old 128-unit config, ~320k steps): greedy eval
+  **mean ≈ 5.7 / max 7** over 30 episodes — beats an instant-ReLU control
+  (~4.2) but a single seed at small scale is not conclusive vs. the paper.
+- The paper-aligned MinAtar config is ready to train (one seed) on a GPU machine.
+- Not statistically validated: results should be repeated over 3–5 seeds before
+  drawing conclusions.
+
+---
+
+## 13. Roadmap beyond L1b (not in the paper)
+
+Optional future biological-realism stages, in increasing fidelity:
+- **L2** — replace gradient descent with a fully local **three-factor Hebbian**
+  rule + eligibility traces + an explicit dopamine-neuron population (no BP at all).
+- **L3** — cortical-microcircuit constraints: **Dale's law** (separate E/I
+  populations), **divisive normalization**, **winner-take-all** action selection,
+  synaptic delays.
+- Also pending: a **stateful single-step inference** path so that at deployment
+  (not just training) the membrane state integrates continuously across a whole
+  episode, enabling true `--context_size 1` operation.
