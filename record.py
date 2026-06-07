@@ -13,7 +13,7 @@ import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow.compat.v1 as tf
-tf.disable_v2_behavior()
+tf.disable_eager_execution()
 tf.logging.set_verbosity(tf.logging.ERROR)
 
 from matplotlib.patches import Circle, Patch, Rectangle
@@ -22,6 +22,12 @@ from v1.history import History
 from train_eval import build_config, make_env, seed_everything
 
 VIDEOS_DIR = Path(__file__).resolve().parent / 'videos'
+
+try:
+    import imageio_ffmpeg
+    matplotlib.rcParams['animation.ffmpeg_path'] = imageio_ffmpeg.get_ffmpeg_exe()
+except ImportError:
+    pass
 
 
 def variant_label(config, lower=False):
@@ -208,6 +214,7 @@ def main():
     parser.add_argument('--dt_over_tau', type=float, default=None)
     parser.add_argument('--batch_size', type=int, default=None)
     parser.add_argument('--learn_start', type=int, default=None)
+    parser.add_argument('--memory_size', type=int, default=None)
     parser.add_argument('--hidden_size', type=int, default=None)
     parser.add_argument('--n_layers', type=int, default=None)
     parser.add_argument('--net_arch', type=int, nargs='+', default=None)
@@ -217,6 +224,7 @@ def main():
     parser.add_argument('--hidden_norm', choices=['rms', 'layer', 'none'], default=None)
     parser.add_argument('--optimizer', choices=['rmsprop', 'adam'], default=None)
     parser.add_argument('--loss_type', choices=['huber', 'mse'], default=None)
+    parser.add_argument('--train_frequency', type=int, default=None)
     parser.add_argument('--no_recurrent', action='store_true')
     parser.add_argument('--no_forward', action='store_true')
     parser.add_argument('--no_rate_norm', action='store_true')

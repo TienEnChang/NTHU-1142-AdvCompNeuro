@@ -16,8 +16,9 @@ weights/
 *.log
 *.npy
 
-# --- Recorded GIFs (mp4 demos under videos/ are kept) ---
+# --- Recorded demos under videos/ are kept ---
 *.gif
+!videos/*.gif
 
 # --- Paper PDF (copyright; do not upload) ---
 *.pdf

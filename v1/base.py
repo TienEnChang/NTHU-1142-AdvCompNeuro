@@ -4,7 +4,7 @@ import pprint
 from pathlib import Path
 
 import tensorflow.compat.v1 as tf
-tf.disable_v2_behavior()
+tf.disable_eager_execution()
 
 pp = pprint.PrettyPrinter().pprint
 RESULT_ROOT = Path(__file__).resolve().parents[1]

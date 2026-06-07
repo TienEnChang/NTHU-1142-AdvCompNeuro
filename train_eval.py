@@ -19,7 +19,7 @@ if os.environ.get('AD_FORCE_CPU') == '1':
 os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '2')
 
 import tensorflow.compat.v1 as tf
-tf.disable_v2_behavior()
+tf.disable_eager_execution()
 tf.logging.set_verbosity(tf.logging.ERROR)
 
 from v1.agent import Agent
@@ -248,6 +248,8 @@ def build_config(args):
         config.optimizer = args.optimizer
     if args.loss_type is not None:
         config.loss_type = args.loss_type
+    if args.train_frequency is not None:
+        config.train_frequency = args.train_frequency
     if args.no_recurrent:
         config.recurrent_connections = False
     if args.no_forward:
@@ -282,6 +284,8 @@ def main():
     parser.add_argument('--hidden_norm', choices=['rms', 'layer', 'none'], default=None)
     parser.add_argument('--optimizer', choices=['rmsprop', 'adam'], default=None)
     parser.add_argument('--loss_type', choices=['huber', 'mse'], default=None)
+    parser.add_argument('--train_frequency', type=int, default=None,
+                        help='train every N environment steps; lower uses more GPU but changes update ratio')
     parser.add_argument('--no_recurrent', action='store_true')
     parser.add_argument('--no_forward', action='store_true')
     parser.add_argument('--no_rate_norm', action='store_true')

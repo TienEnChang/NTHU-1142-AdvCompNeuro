@@ -7,7 +7,7 @@ import time
 import numpy as np
 from tqdm import tqdm
 import tensorflow.compat.v1 as tf
-tf.disable_v2_behavior()
+tf.disable_eager_execution()
 
 from v1.base import BaseModel
 from v1.history import History
@@ -136,7 +136,7 @@ class Agent(BaseModel):
         self.build_dqn()
 
     def train(self):
-        start_step = self.step_op.eval()
+        start_step = self.sess.run(self.step_op)
         num_game, self.update_count, ep_reward = 0, 0, 0.0
         total_reward, self.total_loss, self.total_q = 0.0, 0.0, 0.0
         max_avg_ep_reward = -float('inf')
@@ -182,7 +182,9 @@ class Agent(BaseModel):
                        max_ep_reward, min_ep_reward, num_game))
 
                 if ep_rewards and avg_ep_reward >= max_avg_ep_reward:
-                    self.step_assign_op.eval({self.step_input: self.step + 1})
+                    self.sess.run(
+                        self.step_assign_op,
+                        feed_dict={self.step_input: self.step + 1})
                     self.save_model(self.step + 1)
                     max_avg_ep_reward = avg_ep_reward
 
@@ -194,8 +196,9 @@ class Agent(BaseModel):
                     'episode.min_reward': min_ep_reward,
                     'episode.avg_reward': avg_ep_reward,
                     'episode.num_of_game': num_game,
-                    'training.learning_rate': self.learning_rate_op.eval({
-                        self.learning_rate_step: self.step}),
+                    'training.learning_rate': self.sess.run(
+                        self.learning_rate_op,
+                        feed_dict={self.learning_rate_step: self.step}),
                 }, self.step)
 
                 num_game = 0
@@ -217,7 +220,8 @@ class Agent(BaseModel):
                 float(self.ep_end_t))
         if random.random() < ep:
             return random.randrange(self.env.action_size)
-        return int(self.q_action.eval({self.s_t: [s_t]})[0])
+        return int(self.sess.run(
+            self.q_action, feed_dict={self.s_t: [s_t]})[0])
 
     def observe(self, screen, reward, action, terminal):
         reward = max(self.min_reward, min(self.max_reward, reward))
@@ -236,9 +240,6 @@ class Agent(BaseModel):
         terminal = np.asarray(terminal, dtype=np.float32)
         reward = np.asarray(reward, dtype=np.float32)
 
-        q_t_plus_1_layers = self.sess.run(
-            self.target_q_layers, {self.target_s_t: s_t_plus_1})
-
         feed_dict = {
             self.action: action,
             self.s_t: s_t,
@@ -246,13 +247,17 @@ class Agent(BaseModel):
         }
 
         if self.double_q:
-            q_t_plus_1_online = self.sess.run(self.q_layers, {self.s_t: s_t_plus_1})
+            q_t_plus_1_layers, q_t_plus_1_online = self.sess.run(
+                [self.target_q_layers, self.q_layers],
+                {self.target_s_t: s_t_plus_1, self.s_t: s_t_plus_1})
             for l in range(len(self.target_q_t_layers)):
                 best_a = np.argmax(q_t_plus_1_online[l], axis=1)
                 double_q = q_t_plus_1_layers[l][np.arange(len(best_a)), best_a]
                 feed_dict[self.target_q_t_layers[l]] = (
                     (1.0 - terminal) * self.discount * double_q + reward)
         else:
+            q_t_plus_1_layers = self.sess.run(
+                self.target_q_layers, {self.target_s_t: s_t_plus_1})
             for l in range(len(self.target_q_t_layers)):
                 max_q = np.max(q_t_plus_1_layers[l], axis=1)
                 feed_dict[self.target_q_t_layers[l]] = (
