@@ -1,4 +1,4 @@
-# Artificial Dopamine — Firing-Rate Model (L1b)
+# Artificial Dopamine — Firing-Rate Models (L1b + LIF-AD + AD baseline)
 
 A **biologically-motivated firing-rate** reimplementation of the *Artificial
 Dopamine* (AD) distributed-TD deep Q-learning algorithm from
@@ -27,7 +27,9 @@ about firing-rate dynamics is **our addition**.
 | Per-layer local TD error (distributed "dopamine"), no cross-layer backprop, no BPTT | ✅ **this is the paper** |
 | Attention-style per-action Q readout; forward-in-time top→down connections | ✅ paper |
 | Weight updates by gradient descent (per layer), Adam/MSE | ✅ paper |
+| **Instantaneous ReLU AD baseline with top-down connections** | ✅ paper-style baseline |
 | **Firing-rate leaky-integrator neurons with time constant τ (L1b)** | ❌ our extension |
+| **LIF spiking-rate neurons with K-step voltage integration (LIF-AD)** | ❌ our extension |
 | Three-factor Hebbian plasticity / eligibility traces / explicit DA neurons | ❌ not in paper (paper lists Hebbian only as *future work*) |
 | Dale's law (E/I), divisive normalization, winner-take-all, synaptic delays | ❌ not in paper |
 
@@ -65,12 +67,69 @@ The single dynamics knob is **`dt_over_tau` = dt/τ** (default **0.5**):
 - Smaller → longer memory; larger → shorter. Tune with `--dt_over_tau`.
 
 Backward note: this is the **L1b** stage. An earlier **L1a** stage (settle from
-rest each step) and a **ctrl** baseline (instant ReLU) existed but have been
-removed — this repo is L1b-only.
+rest each step) existed but has been removed. The `ctrl` instantaneous-ReLU
+baseline is still available with `--instant_relu`, the paper-style AD baseline
+is available with `--model_type ad_baseline`, and LIF-AD is available with
+`--model_type lif_ad`.
 
 ---
 
-## 3. The Artificial Dopamine core (kept from the paper)
+## 3. The LIF-AD spiking-rate model
+
+`--model_type lif_ad` adds a second model family. Each hidden unit integrates a
+constant input current for `K` internal LIF steps, counts threshold crossings,
+and exposes the spike count as a rate:
+
+```
+I_t[l] = W_in[l] · u_t[l] + b_in[l]
+V_0[l] = 0
+V_k[l] = V_{k-1}[l] + (dk/tau) · (-V_{k-1}[l] + R · I_t[l])  if V_{k-1}[l] < V_th
+       = V_reset                                             otherwise
+h_t[l] = (1 / K) · Σ_k 1{V_k[l] >= V_th}
+```
+
+The layer input follows the requested top-down AD form:
+
+```
+u_t[l] = concat(h_t[l-1], h_{t-1}[l+1])
+h_t[0] = x_t
+h_{t-1}[L+1] = 0
+```
+
+The per-layer readout is:
+
+```
+Q_t[l](a) = tanh(W_att[l,a] · u_t[l] + b_att[l,a])^T h_t[l]
+Q_AD(x_t, a) = (1 / L) · Σ_l Q_t[l](a)
+```
+
+Defaults are `net_arch=[128, 96, 96]`, `K=30`, `R=3`,
+`dk_over_tau=0.5`, `V_th=1`, and `V_reset=0`. The forward pass uses hard spike
+indicators; training uses a straight-through sigmoid surrogate at the threshold
+so `W_in` receives gradients.
+
+---
+
+## 4. The AD baseline model
+
+`--model_type ad_baseline` adds the instantaneous ReLU baseline with the same
+top-down AD layer input and per-action readout as LIF-AD:
+
+```
+u_t[l] = concat(h_t[l-1], h_{t-1}[l+1])
+h_t[0] = x_t
+h_{t-1}[L+1] = 0
+h_t[l] = ReLU(W_in[l] · u_t[l] + b_in[l])
+Q_t[l](a) = tanh(W_att[l,a] · u_t[l] + b_att[l,a])^T h_t[l]
+Q_AD(x_t, a) = (1 / L) · Σ_l Q_t[l](a)
+```
+
+Like LIF-AD, it defaults to `net_arch=[128, 96, 96]` and uses only the current
+lower-layer activity plus previous-step upper-layer activity as `u_t[l]`.
+
+---
+
+## 5. The Artificial Dopamine core (kept from the paper)
 
 - The network is a stack of **L AD cells** (layers). Each cell outputs both a
   hidden rate `h[l]` and its **own full vector of Q-values** `Q[l](s, ·)`.
@@ -102,7 +161,7 @@ Then it computes the rate `h` (Section 2) and a Q readout:
 
 ---
 
-## 4. Project structure
+## 6. Project structure
 
 ```
 .
@@ -115,7 +174,7 @@ Then it computes the rate `h` (Section 2) and a Q readout:
 │   ├── history.py       #   History: stacks recent frames into the input window
 │   ├── ops.py           #   linear(), clipped_error() (Huber)
 │   └── replay_memory.py #   SequenceReplayMemory: samples contiguous time windows
-├── tests/test_envs.py   # environment unit tests
+├── tests/               # environment and model graph unit tests
 ├── requirements.txt     # CPU install (TensorFlow 2.15.1, numpy 1.26, MinAtar, ...)
 ├── requirements-gpu.txt # GPU install (CUDA TensorFlow; see Section 6)
 ├── checkpoints/         # saved models (git-ignored)
@@ -206,15 +265,30 @@ PYTHONPATH=. python -m train_eval --task maze
 PYTHONPATH=. python -m train_eval --task minatar --game breakout
 PYTHONPATH=. python -m train_eval --task cartpole
 
-# Greedy evaluation of a saved checkpoint
+# Pure-AD control: same CartPole config, instantaneous ReLU instead of L1b
+PYTHONPATH=. python -m train_eval --task cartpole --instant_relu
+
+# LIF-AD model with K-step spiking-rate hidden units
+PYTHONPATH=. python -m train_eval --task cartpole --model_type lif_ad
+
+# AD baseline: instantaneous ReLU hidden units with the AD top-down readout
+PYTHONPATH=. python -m train_eval --task cartpole --model_type ad_baseline
+
+# Plot CartPole AD baseline vs LIF-AD return/loss curves after both runs exist
+PYTHONPATH=. python plot_cartpole_ad_vs_lif_ad.py
+
+# Greedy evaluation of saved checkpoints
 PYTHONPATH=. python -m train_eval --task minatar --game breakout --play --episodes 50
+PYTHONPATH=. python -m train_eval --task cartpole --instant_relu --play --episodes 100
 
 # Record an mp4 (written under videos/)
 PYTHONPATH=. python -m record --task minatar --game breakout --episodes 3 --max_steps 500 --output minatar_breakout_l1b.mp4
 ```
 
 Useful overrides: `--max_step`, `--memory_size`, `--batch_size`, `--context_size`,
-`--dt_over_tau`, `--learn_start`, `--net_arch 400 200 200`, `--seed`,
+`--instant_relu`, `--dt_over_tau`, `--model_type {l1b,lif_ad,ad_baseline}`,
+`--lif_k`, `--lif_r`, `--lif_dk_over_tau`, `--lif_v_th`, `--lif_v_reset`,
+`--learn_start`, `--net_arch 400 200 200`, `--seed`,
 `--hidden_norm {rms,layer,none}`, `--optimizer {rmsprop,adam}`,
 `--loss_type {huber,mse}`, and `--game {breakout,space_invaders,freeway,seaquest,asterix}`.
 

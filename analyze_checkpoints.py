@@ -110,6 +110,7 @@ def main():
     parser.add_argument('--memory_size', type=int, default=1000)
     parser.add_argument('--batch_size', type=int, default=None)
     parser.add_argument('--context_size', type=int, default=None)
+    parser.add_argument('--instant_relu', action='store_true')
     parser.add_argument('--dt_over_tau', type=float, default=None)
     parser.add_argument('--learn_start', type=int, default=None)
     parser.add_argument('--hidden_size', type=int, default=None)

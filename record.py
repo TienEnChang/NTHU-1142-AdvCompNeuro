@@ -31,6 +31,12 @@ except ImportError:
 
 
 def variant_label(config, lower=False):
+    if getattr(config, 'model_type', 'l1b') == 'lif_ad':
+        return 'lif_ad' if lower else 'LIF-AD'
+    if getattr(config, 'model_type', 'l1b') == 'ad_baseline':
+        return 'ad_baseline' if lower else 'AD baseline'
+    if getattr(config, 'instant_relu', False):
+        return 'ctrl'
     return 'l1b' if lower else 'L1b'
 
 
@@ -205,13 +211,22 @@ def record_cartpole(config, episodes, max_steps, out_base):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--task', choices=['maze', 'minatar', 'cartpole'], required=True)
+    parser.add_argument('--model_type', choices=['l1b', 'lif_ad', 'ad_baseline'],
+                        default='l1b')
     parser.add_argument('--game', default='breakout',
                         choices=['breakout', 'space_invaders', 'freeway', 'seaquest', 'asterix'])
     parser.add_argument('--env_name', default=None)
     parser.add_argument('--episodes', type=int, default=3)
     parser.add_argument('--max_steps', type=int, default=None)
     parser.add_argument('--context_size', type=int, default=None)
+    parser.add_argument('--instant_relu', action='store_true')
     parser.add_argument('--dt_over_tau', type=float, default=None)
+    parser.add_argument('--lif_k', type=int, default=None)
+    parser.add_argument('--lif_r', type=float, default=None)
+    parser.add_argument('--lif_dk_over_tau', type=float, default=None)
+    parser.add_argument('--lif_v_th', type=float, default=None)
+    parser.add_argument('--lif_v_reset', type=float, default=None)
+    parser.add_argument('--lif_surrogate_scale', type=float, default=None)
     parser.add_argument('--batch_size', type=int, default=None)
     parser.add_argument('--learn_start', type=int, default=None)
     parser.add_argument('--memory_size', type=int, default=None)

@@ -1,0 +1,28 @@
+{
+  "summary": {
+    "task": "cartpole",
+    "game": "breakout",
+    "env_name": "V1-CartPole-Paper-AD-baseline",
+    "variant": "ad_baseline",
+    "episodes": 10,
+    "mean": 500.0,
+    "std": 0.0,
+    "min": 500.0,
+    "max": 500.0,
+    "seed": 123,
+    "checkpoint_dir": "/Users/tim/Documents/Github/AD-firing-rate 2/checkpoints/V1-CartPole-Paper-AD-baseline/batch_512_lr_0.00025_ctx_10",
+    "timestamp": "2026-06-09 20:38:09"
+  },
+  "rewards": [
+    500.0,
+    500.0,
+    500.0,
+    500.0,
+    500.0,
+    500.0,
+    500.0,
+    500.0,
+    500.0,
+    500.0
+  ]
+}

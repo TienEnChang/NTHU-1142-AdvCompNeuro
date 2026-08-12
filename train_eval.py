@@ -7,8 +7,11 @@ Examples:
     PYTHONPATH=. python -m train_eval --task cartpole --play --episodes 20
 """
 import argparse
+import csv
+import json
 import os
 import random
+from datetime import datetime
 
 import numpy as np
 
@@ -38,6 +41,7 @@ class Config:
     n_layers = 3
     hidden_size = 128
     net_arch = None
+    model_type = 'l1b'
     cell_type = 'attention'
     num_heads = 8
     input_skip_connections = True
@@ -52,11 +56,20 @@ class Config:
     # L1b firing-rate model: leaky-integrator rate neurons whose membrane state
     # persists across timesteps (memory). dt_over_tau is the integration rate
     # (= dt/tau); smaller -> longer memory.
+    instant_relu = False
     dt_over_tau = 0.5
     r_max = None
     rate_norm = True
     hidden_norm = 'rms'
     attn_norm = True
+
+    # LIF-AD model defaults.
+    lif_k = 30
+    lif_r = 3.0
+    lif_dk_over_tau = 0.5
+    lif_v_th = 1.0
+    lif_v_reset = 0.0
+    lif_surrogate_scale = 10.0
 
     # DQN defaults, overridden per task below.
     batch_size = 128
@@ -205,8 +218,77 @@ def seed_everything(seed):
     tf.set_random_seed(seed)
 
 
+def save_eval_results(config, rewards, eval_output=None):
+    if not rewards:
+        return None, None
+
+    variant = getattr(config, 'model_type', 'l1b')
+    if variant == 'l1b':
+        variant = 'ctrl' if getattr(config, 'instant_relu', False) else 'L1b'
+    out_dir = eval_output or os.path.join('v1_result', 'eval_results')
+    os.makedirs(out_dir, exist_ok=True)
+
+    rewards = [float(r) for r in rewards]
+    stats = {
+        'task': config.task,
+        'game': getattr(config, 'minatar_game', None),
+        'env_name': config.env_name,
+        'variant': variant,
+        'episodes': len(rewards),
+        'mean': float(np.mean(rewards)),
+        'std': float(np.std(rewards)),
+        'min': float(np.min(rewards)),
+        'max': float(np.max(rewards)),
+        'seed': int(config.random_seed),
+        'checkpoint_dir': os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            'checkpoints',
+            '%s/batch_%d_lr_%s_ctx_%d' % (
+                config.env_name, config.batch_size,
+                config.learning_rate, config.context_size)),
+        'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+    }
+    stem = '%s_%s_ep%d_mean%.2f_%s' % (
+        config.task, variant, len(rewards), stats['mean'],
+        datetime.now().strftime('%Y%m%d_%H%M%S'))
+    csv_path = os.path.join(out_dir, stem + '.csv')
+    json_path = os.path.join(out_dir, stem + '.json')
+
+    with open(csv_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['episode', 'reward'])
+        for idx, reward in enumerate(rewards):
+            writer.writerow([idx, reward])
+
+    with open(json_path, 'w') as f:
+        json.dump({'summary': stats, 'rewards': rewards}, f, indent=2)
+
+    print('[eval] saved csv: %s' % csv_path)
+    print('[eval] saved json: %s' % json_path)
+    return csv_path, json_path
+
+
 def build_config(args):
     config = configure_for_task(Config(), args.task, args.game)
+    config.model_type = args.model_type
+    if args.model_type in ('lif_ad', 'ad_baseline'):
+        config.net_arch = [128, 96, 96]
+        config.n_layers = len(config.net_arch)
+        config.hidden_size = config.net_arch[0]
+        config.cell_type = args.model_type
+        config.input_skip_connections = False
+        config.recurrent_connections = False
+        config.forward_connections = True
+        config.rate_norm = False
+        config.hidden_norm = 'none'
+        config.attn_norm = False
+        if args.env_name is None:
+            replacement = 'LIF-AD' if args.model_type == 'lif_ad' else 'AD-baseline'
+            config.env_name = config.env_name.replace('L1b', replacement)
+    if args.instant_relu and args.model_type == 'l1b':
+        config.instant_relu = True
+        if args.env_name is None:
+            config.env_name = config.env_name.replace('L1b', 'ctrl')
     if args.env_name is not None:
         config.env_name = args.env_name
     if args.max_step is not None:
@@ -218,6 +300,18 @@ def build_config(args):
         config.history_length = args.context_size + 1
     if args.dt_over_tau is not None:
         config.dt_over_tau = args.dt_over_tau
+    if args.lif_k is not None:
+        config.lif_k = args.lif_k
+    if args.lif_r is not None:
+        config.lif_r = args.lif_r
+    if args.lif_dk_over_tau is not None:
+        config.lif_dk_over_tau = args.lif_dk_over_tau
+    if args.lif_v_th is not None:
+        config.lif_v_th = args.lif_v_th
+    if args.lif_v_reset is not None:
+        config.lif_v_reset = args.lif_v_reset
+    if args.lif_surrogate_scale is not None:
+        config.lif_surrogate_scale = args.lif_surrogate_scale
     if args.batch_size is not None:
         config.batch_size = args.batch_size
     if args.learn_start is not None:
@@ -263,15 +357,34 @@ def build_config(args):
 def main():
     parser = argparse.ArgumentParser(description='Run V1 firing-rate AD.')
     parser.add_argument('--task', choices=['maze', 'minatar', 'cartpole'], required=True)
+    parser.add_argument('--model_type', choices=['l1b', 'lif_ad', 'ad_baseline'],
+                        default='l1b',
+                        help='model family: existing L1b, LIF-AD, or ReLU AD baseline')
     parser.add_argument('--game', default='breakout',
                         choices=['breakout', 'space_invaders', 'freeway', 'seaquest', 'asterix'])
     parser.add_argument('--env_name', default=None)
     parser.add_argument('--max_step', type=int, default=None)
     parser.add_argument('--episodes', type=int, default=20)
     parser.add_argument('--play', action='store_true')
+    parser.add_argument('--eval_output', default=None,
+                        help='directory for eval CSV/JSON; default: v1_result/eval_results')
     parser.add_argument('--context_size', type=int, default=None)
+    parser.add_argument('--instant_relu', action='store_true',
+                        help='pure-AD control: instantaneous ReLU instead of L1b membrane dynamics')
     parser.add_argument('--dt_over_tau', type=float, default=None,
                         help='L1b leaky-integrator rate (= dt/tau); smaller = longer memory')
+    parser.add_argument('--lif_k', type=int, default=None,
+                        help='LIF-AD internal spike-integration steps K')
+    parser.add_argument('--lif_r', type=float, default=None,
+                        help='LIF-AD membrane resistance R')
+    parser.add_argument('--lif_dk_over_tau', type=float, default=None,
+                        help='LIF-AD dk/tau integration rate')
+    parser.add_argument('--lif_v_th', type=float, default=None,
+                        help='LIF-AD spike threshold voltage')
+    parser.add_argument('--lif_v_reset', type=float, default=None,
+                        help='LIF-AD reset voltage')
+    parser.add_argument('--lif_surrogate_scale', type=float, default=None,
+                        help='LIF-AD straight-through sigmoid surrogate scale')
     parser.add_argument('--batch_size', type=int, default=None)
     parser.add_argument('--learn_start', type=int, default=None)
     parser.add_argument('--memory_size', type=int, default=None,
@@ -294,9 +407,16 @@ def main():
 
     config = build_config(args)
     seed_everything(config.random_seed)
-    print('[v1] L1b task=%s env_name=%s cell=%s context=%d dt/tau=%s batch=%d learn_start=%d max_step=%d arch=%s opt=%s loss=%s norm=%s rec=%s fwd=%s' %
-          (config.task, config.env_name, getattr(config, 'cell_type', 'attention'),
-           config.context_size, config.dt_over_tau, config.batch_size,
+    variant = config.model_type
+    if variant == 'l1b':
+        variant = 'ctrl' if config.instant_relu else 'L1b'
+    print('[v1] %s task=%s env_name=%s cell=%s context=%d dt/tau=%s lif=(K:%s,R:%s,dk/tau:%s,Vth:%s,Vreset:%s) batch=%d learn_start=%d max_step=%d arch=%s opt=%s loss=%s norm=%s rec=%s fwd=%s' %
+          (variant, config.task, config.env_name, getattr(config, 'cell_type', 'attention'),
+           config.context_size, config.dt_over_tau,
+           getattr(config, 'lif_k', None), getattr(config, 'lif_r', None),
+           getattr(config, 'lif_dk_over_tau', None),
+           getattr(config, 'lif_v_th', None), getattr(config, 'lif_v_reset', None),
+           config.batch_size,
            config.learn_start, config.max_step,
            getattr(config, 'net_arch', None), getattr(config, 'optimizer', 'rmsprop'),
            getattr(config, 'loss_type', 'huber'), getattr(config, 'hidden_norm', 'rms'),
@@ -308,15 +428,17 @@ def main():
         config.state_shape = (env.obs_dim,)
         agent = Agent(config, env, sess)
         if args.play:
-            agent.play(n_step=10000 if config.task == 'minatar' else 500,
-                       n_episode=args.episodes, test_ep=0.0)
+            rewards = agent.play(n_step=10000 if config.task == 'minatar' else 500,
+                                 n_episode=args.episodes, test_ep=0.0)
+            save_eval_results(config, rewards, args.eval_output)
         else:
             agent.train()
             print('[v1] Training done; reloading best checkpoint for eval')
             if agent.load_model():
                 agent.update_target_q_network()
-            agent.play(n_step=10000 if config.task == 'minatar' else 500,
-                       n_episode=min(args.episodes, 10), test_ep=0.0)
+            rewards = agent.play(n_step=10000 if config.task == 'minatar' else 500,
+                                 n_episode=min(args.episodes, 10), test_ep=0.0)
+            save_eval_results(config, rewards, args.eval_output)
         env.close()
 
 

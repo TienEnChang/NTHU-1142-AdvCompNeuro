@@ -1,0 +1,36 @@
+L1b firing-rate
+  n_points: 55
+  last_step: 599999
+  last_avg_reward: 500.0
+  last5_mean_avg_reward: 482.9623229980469
+  best_step: 449999
+  best_avg_reward: 500.0
+  best_min_reward: 500.0
+  best_max_reward: 500.0
+  first_avg_ge_450_step: 449999
+  first_avg_ge_475_step: 449999
+  first_avg_ge_500_step: 449999
+  stable_5_windows_ge_450_start: None
+  stable_5_windows_ge_475_start: None
+  stable_5_windows_ge_500_start: None
+  last_loss: 113.4648208618164
+  last_q: 100.04976654052734
+
+instant-ReLU control
+  n_points: 55
+  last_step: 599999
+  last_avg_reward: 452.9545593261719
+  last5_mean_avg_reward: 469.4513916015625
+  best_step: 459999
+  best_avg_reward: 500.0
+  best_min_reward: 500.0
+  best_max_reward: 500.0
+  first_avg_ge_450_step: 429999
+  first_avg_ge_475_step: 459999
+  first_avg_ge_500_step: 459999
+  stable_5_windows_ge_450_start: 429999
+  stable_5_windows_ge_475_start: None
+  stable_5_windows_ge_500_start: None
+  last_loss: 83.961181640625
+  last_q: 98.23099517822266
+

@@ -29,12 +29,14 @@ def layer_norm(x, name='layer_norm', epsilon=1e-6):
         return (x - mean) / tf.sqrt(var + epsilon) * gamma + beta
 
 
-def _firing_rate(f_drive, dt_over_tau, r_prev):
+def _firing_rate(f_drive, dt_over_tau, r_prev, instant_relu=False):
     """L1b firing-rate dynamics: one leaky-integrator step from the carried
     membrane state. The caller threads ``r_prev`` and stop_gradients it between
     timesteps (persistent memory, no BPTT). Returns the membrane potential r,
     used both as the readout rate and as the state carried to the next step.
     """
+    if instant_relu:
+        return f_drive
     r0 = tf.zeros_like(f_drive) if r_prev is None else r_prev
     return r0 + float(dt_over_tau) * (-r0 + f_drive)
 
@@ -42,7 +44,7 @@ def _firing_rate(f_drive, dt_over_tau, r_prev):
 def firing_rate_attention_ad_cell(x, hidden_features, out_features, name='ad_cell',
                                   dt_over_tau=0.5, r_max=None,
                                   rate_norm=True, hidden_norm='rms', attn_norm=True,
-                                  num_heads=8, r_prev=None):
+                                  num_heads=8, r_prev=None, instant_relu=False):
     """Paper-like Attention AD cell with L1b firing-rate dynamics.
 
     Uses the ad-paper style z1/z2 multi-head attention readout and normalizes
@@ -58,7 +60,7 @@ def firing_rate_attention_ad_cell(x, hidden_features, out_features, name='ad_cel
         if r_max is not None:
             f_drive = tf.minimum(f_drive, float(r_max))
 
-        h = _firing_rate(f_drive, dt_over_tau, r_prev)
+        h = _firing_rate(f_drive, dt_over_tau, r_prev, instant_relu)
         r_state = h
         if hidden_norm == 'layer':
             h = layer_norm(h, name='layer_norm')
@@ -89,7 +91,8 @@ def firing_rate_attention_ad_cell(x, hidden_features, out_features, name='ad_cel
 def legacy_firing_rate_ad_cell(x, hidden_features, out_features, name='ad_cell',
                                dt_over_tau=0.5, r_max=None,
                                rate_norm=False, hidden_norm='none',
-                               attn_norm=False, num_heads=8, r_prev=None):
+                               attn_norm=False, num_heads=8, r_prev=None,
+                               instant_relu=False):
     """Legacy single-matrix AD readout with L1b persistent firing-rate units;
     see ``_firing_rate``. Used by the SimpleGrid / MinAtar models.
     """
@@ -100,7 +103,7 @@ def legacy_firing_rate_ad_cell(x, hidden_features, out_features, name='ad_cell',
         if r_max is not None:
             f_drive = tf.minimum(f_drive, float(r_max))
 
-        h = _firing_rate(f_drive, dt_over_tau, r_prev)
+        h = _firing_rate(f_drive, dt_over_tau, r_prev, instant_relu)
         r_state = h
 
         if hidden_norm == 'layer':
@@ -118,6 +121,96 @@ def legacy_firing_rate_ad_cell(x, hidden_features, out_features, name='ad_cell',
             att = (att - mean) / tf.sqrt(var + 1e-6)
         y = tf.matmul(tf.nn.tanh(att), tf.expand_dims(h, -1))
         return h, tf.squeeze(y, [-1]), r_state
+
+
+def _lif_spike(v, v_th, surrogate_scale=10.0):
+    spike = tf.cast(v >= float(v_th), tf.float32)
+    surrogate = tf.sigmoid(float(surrogate_scale) * (v - float(v_th)))
+    return spike + surrogate - tf.stop_gradient(surrogate)
+
+
+def lif_ad_cell(x, hidden_features, out_features, name='lif_ad_cell',
+                lif_k=30, lif_r=3.0, lif_dk_over_tau=0.5,
+                lif_v_th=1.0, lif_v_reset=0.0, lif_surrogate_scale=10.0,
+                lif_closed_form=True,
+                **unused_kwargs):
+    """LIF-AD cell.
+
+    Hidden activity is the average hard spike indicator over K LIF integration
+    steps. The hard forward pass follows the supplied equations; the spike op
+    uses a sigmoid straight-through surrogate so W_in can learn from TD loss.
+    """
+    del unused_kwargs
+    with tf.variable_scope(name, reuse=tf.AUTO_REUSE):
+        current, _, _ = linear(
+            x, hidden_features, activation_fn=None, name='fc_in')
+
+        if (lif_closed_form and float(lif_v_reset) == 0.0 and
+                0.0 < float(lif_dk_over_tau) < 1.0):
+            # With constant current and V_reset=0, every inter-spike interval is
+            # identical. The first threshold-crossing step gives the exact hard
+            # spike count over K steps without unrolling the voltage recurrence.
+            c = float(lif_r) * current
+            beta = 1.0 - float(lif_dk_over_tau)
+            eps = 1e-6
+            safe_c = tf.maximum(c, float(lif_v_th) + eps)
+            first_spike = tf.ceil(
+                tf.log(1.0 - float(lif_v_th) / safe_c) / np.log(beta))
+            first_spike = tf.maximum(first_spike, 1.0)
+            period = first_spike + 1.0
+            k_float = float(lif_k)
+            hard_count = tf.where(
+                tf.logical_and(c > float(lif_v_th), first_spike <= k_float),
+                1.0 + tf.floor((k_float - first_spike) / period),
+                tf.zeros_like(c))
+            hard_h = hard_count / k_float
+            surrogate_h = 0.5 * tf.sigmoid(
+                float(lif_surrogate_scale) * (c - float(lif_v_th)))
+            h = hard_h + surrogate_h - tf.stop_gradient(surrogate_h)
+        else:
+            def lif_step(k, v, spike_sum):
+                v_next = v + float(lif_dk_over_tau) * (
+                    -v + float(lif_r) * current)
+                v = tf.where(
+                    v < float(lif_v_th),
+                    v_next,
+                    tf.ones_like(v) * float(lif_v_reset))
+                spike_sum += _lif_spike(
+                    v, lif_v_th, surrogate_scale=lif_surrogate_scale)
+                return k + 1, v, spike_sum
+
+            _, _, spike_sum = tf.while_loop(
+                lambda k, _v, _spike_sum: k < int(lif_k),
+                lif_step,
+                [
+                    tf.constant(0),
+                    tf.zeros_like(current),
+                    tf.zeros_like(current),
+                ],
+                parallel_iterations=1)
+            h = spike_sum / float(lif_k)
+        att, _, _ = linear(
+            x, out_features * hidden_features, activation_fn=None,
+            name='fc_att')
+        att = tf.reshape(att, [-1, out_features, hidden_features])
+        y = tf.matmul(tf.nn.tanh(att), tf.expand_dims(h, -1))
+        return h, tf.squeeze(y, [-1]), None
+
+
+def ad_baseline_cell(x, hidden_features, out_features, name='ad_baseline_cell',
+                     **unused_kwargs):
+    """AD baseline cell: ReLU hidden units plus the AD per-action readout."""
+    del unused_kwargs
+    with tf.variable_scope(name, reuse=tf.AUTO_REUSE):
+        drive, _, _ = linear(
+            x, hidden_features, activation_fn=None, name='fc_in')
+        h = tf.nn.relu(drive)
+        att, _, _ = linear(
+            x, out_features * hidden_features, activation_fn=None,
+            name='fc_att')
+        att = tf.reshape(att, [-1, out_features, hidden_features])
+        y = tf.matmul(tf.nn.tanh(att), tf.expand_dims(h, -1))
+        return h, tf.squeeze(y, [-1]), None
 
 
 class Agent(BaseModel):
@@ -287,9 +380,15 @@ class Agent(BaseModel):
         recurrent_weight = getattr(self.config, 'recurrent_weight', 1.0)
         forward_conn_weight = getattr(self.config, 'forward_conn_weight', 1.0)
 
+        model_type = getattr(self.config, 'model_type', 'l1b')
         cell_type = getattr(self.config, 'cell_type', 'attention')
-        cell_fn = (legacy_firing_rate_ad_cell
-                   if cell_type == 'legacy' else firing_rate_attention_ad_cell)
+        if model_type == 'lif_ad':
+            cell_fn = lif_ad_cell
+        elif model_type == 'ad_baseline':
+            cell_fn = ad_baseline_cell
+        else:
+            cell_fn = (legacy_firing_rate_ad_cell
+                       if cell_type == 'legacy' else firing_rate_attention_ad_cell)
 
         cell_kw = dict(
             dt_over_tau=getattr(self.config, 'dt_over_tau', 0.5),
@@ -298,7 +397,17 @@ class Agent(BaseModel):
             hidden_norm=getattr(self.config, 'hidden_norm', 'rms'),
             attn_norm=getattr(self.config, 'attn_norm', True),
             num_heads=getattr(self.config, 'num_heads', 8),
+            instant_relu=getattr(self.config, 'instant_relu', False),
         )
+        if model_type == 'lif_ad':
+            cell_kw.update(dict(
+                lif_k=getattr(self.config, 'lif_k', 30),
+                lif_r=getattr(self.config, 'lif_r', 3.0),
+                lif_dk_over_tau=getattr(self.config, 'lif_dk_over_tau', 0.5),
+                lif_v_th=getattr(self.config, 'lif_v_th', 1.0),
+                lif_v_reset=getattr(self.config, 'lif_v_reset', 0.0),
+                lif_surrogate_scale=getattr(self.config, 'lif_surrogate_scale', 10.0),
+            ))
 
         def forward_sequence(seq, scope):
             with tf.variable_scope(scope):
@@ -318,21 +427,26 @@ class Agent(BaseModel):
                     h_lower = obs_t
                     q_t = []
                     for i in range(L):
-                        parts = [tf.stop_gradient(h_lower)]
-                        if input_skip and i > 0:
-                            parts.append(tf.stop_gradient(obs_t))
-                        if recurrent_connections:
-                            parts.append(
-                                tf.stop_gradient(float(recurrent_weight) * h_prev[i]))
-                        if forward_connections and i < L - 1:
-                            parts.append(
-                                tf.stop_gradient(float(forward_conn_weight) * h_prev[i + 1]))
+                        if model_type in ('lif_ad', 'ad_baseline'):
+                            parts = [tf.stop_gradient(h_lower)]
+                            if i < L - 1:
+                                parts.append(tf.stop_gradient(h_prev[i + 1]))
+                        else:
+                            parts = [tf.stop_gradient(h_lower)]
+                            if input_skip and i > 0:
+                                parts.append(tf.stop_gradient(obs_t))
+                            if recurrent_connections:
+                                parts.append(
+                                    tf.stop_gradient(float(recurrent_weight) * h_prev[i]))
+                            if forward_connections and i < L - 1:
+                                parts.append(
+                                    tf.stop_gradient(float(forward_conn_weight) * h_prev[i + 1]))
                         x = tf.concat(parts, axis=-1)
                         h, y, r_new = cell_fn(
                             x, layer_sizes[i], action_size,
                             name='cell_%d' % (i + 1), r_prev=r_state[i], **cell_kw)
                         h_current.append(h)
-                        new_r_state.append(r_new)
+                        new_r_state.append(r_new if r_new is not None else r_state[i])
                         h_lower = h
                         q_t.append(y)
                     h_prev = h_current
