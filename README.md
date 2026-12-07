@@ -1,230 +1,61 @@
-# Artificial Dopamine: Rate and Spiking Variants
+# Implementation of Distributed TD-Error Learning in LIF Spiking Neural Networks
 
+## Overview
 
-Developed collaboratively by 張添恩, 呂菁菁, 周峻廷, and 范其瑋
-as a final project for Advanced Computational Neuroscience at National
-Tsing Hua University, this project explores dopamine-inspired reinforcement
-learning in biologically inspired neural networks.
+This Advanced Computational Neuroscience final project at National Tsing Hua University explores reward-based learning in biologically inspired neural networks. It builds on **Artificial Dopamine (AD)**, which assigns a separate temporal-difference error to each network layer, and extends the model with firing-rate and leaky integrate-and-fire (LIF) dynamics.
 
-This repository studies whether temporal neuron dynamics can be added to
-**Artificial Dopamine (AD)** without giving up its distributed temporal-difference
-(TD) learning rule. It implements and compares three AD model families:
+The experiments examine how these neuron dynamics affect learning on CartPole and MinAtar Breakout. In the presented runs, temporal integration changes the return and TD-loss trajectories; a separate two-layer CartPole experiment reports scores of **388 for AD and 376 for LIF+AD after 80,000 training steps**.
 
-| Variant | Hidden-unit dynamics | Purpose |
-|---|---|---|
-| **AD baseline** | Instantaneous ReLU | Matched paper-style reference |
-| **L1b** | Persistent leaky firing rate | Tests temporal rate dynamics as memory |
-| **LIF-AD** | K-step leaky integrate-and-fire spike rate | Tests a spiking-rate extension |
+## Methods
 
-The shared research question is: **can firing-rate or spiking dynamics preserve
-AD performance relative to a matched instantaneous AD baseline?**
+Each AD layer has its own action-value prediction and TD error. Layers receive input from below and feedback from the previous timestep of the layer above; their Q-values are averaged to obtain the network's action values.
 
-AD is based on Guan et al., *Temporal-Difference Learning Using Distributed Error
-Signals* (NeurIPS 2024; source PDF is in the repository root). The original
-paper contributes the local, per-layer TD errors and the absence of cross-layer
-backpropagation. The L1b and LIF dynamics are extensions in this project.
+The project studies three experimental settings:
 
-## What is implemented
+- **Firing-rate AD on MinAtar:** leaky integration with a three-layer `[400, 200, 200]` network.
+- **Firing-rate AD on CartPole:** comparison with an instantaneous-ReLU control using `[128, 96, 96]` layers, including `dt/τ` values of 0.3, 0.5, and 0.8.
+- **LIF+AD on CartPole:** spike-rate activity over 30 internal steps, compared with AD using two `[64, 64]` layers. The presentation identifies the LIF implementation as C++.
 
-- A common AD training loop for SimpleGrid, MinAtar, and CartPole-v1.
-- Per-layer Q-value heads, local TD losses, target networks, replay, and Double DQN.
-- A matched CartPole comparison between L1b, AD baseline, and LIF-AD.
-- Greedy checkpoint evaluation, rollout recording, TensorBoard logs, and a
-  CartPole AD-baseline-versus-LIF-AD plotting utility.
+The distributed-error method follows Guan et al. (NeurIPS 2024); firing-rate and LIF dynamics are project extensions.
 
-The implementation still uses gradient descent within each layer. It is not a
-fully local Hebbian or biologically complete learning system.
+## Results
 
-## Quick start
+[View the project presentation](https://canva.link/yehvz81wa9u2sfc) — firing-rate experiments on slides 11–16 and LIF experiments on slides 18–20.
 
-Create the pinned Python environment:
+The firing-rate CartPole curves show a late-training return dip followed by recovery, with higher TD loss than the instantaneous-ReLU control over much of the comparison. The timescale experiment shows a pronounced loss spike at `dt/τ = 0.3`, a dip and recovery at 0.5, and steadier return growth with lower late-training loss at 0.8 in the displayed run. MinAtar experiments include rollout demonstrations and checkpoint evaluation across training.
+
+The separate **two-layer CartPole experiment at 80,000 steps** reports:
+
+| Model | Reported score |
+| --- | ---: |
+| AD | 388 |
+| LIF + AD | 376 |
+
+## Getting Started
+
+Use Python 3.11 and run commands from the repository root:
 
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+PYTHONPATH=. python -m train_eval --task maze --max_step 5000 --episodes 5
 ```
 
-Run a short smoke test before launching a full experiment:
+This starts a small SimpleGrid run with the repository's Python implementation. For CartPole, MinAtar, checkpoint evaluation, and GPU setup, see the [experiment and reproduction guide](docs/project-documentation.md#getting-started). The repository's Python LIF variant differs from the presented C++ experiment and does not reproduce that comparison directly.
 
-```bash
-PYTHONPATH=. python -m train_eval --task cartpole --max_step 50000
-```
+## Documentation
 
-The project expects commands to run from the repository root with `PYTHONPATH=.`.
-Use the pinned environment: the system/Conda TensorFlow and NumPy combination may
-be incompatible with this TensorFlow 2.15.1 codebase.
+- **Model reference:** [Python model definitions and task defaults](docs/project-documentation.md#python-models-and-task-defaults).
+- **Experiment guide:** [training, evaluation, recording, and checkpoint handling](docs/project-documentation.md#running-experiments).
+- **Runtime setup:** [GPU configuration, CPU mode, and replay-buffer sizing](docs/project-documentation.md#runtime-configuration).
+- **Core implementation:** [training and task configuration](https://github.com/TienEnChang/NTHU-1142-AdvCompNeuro/blob/main/train_eval.py) and [AD model code](https://github.com/TienEnChang/NTHU-1142-AdvCompNeuro/blob/main/v1/agent.py).
+- **Historical instructions:** [original README](docs/archive/README-original.md).
 
-## Run an experiment
+## Resources
 
-### CartPole comparison
+- **Original research:** Guan et al., [Temporal-Difference Learning Using Distributed Error Signals](https://papers.nips.cc/paper_files/paper/2024/hash/c4bb407aa5042727317f9856dace001c-Abstract-Conference.html), NeurIPS 2024.
+- **Python experiment records:** [saved CartPole evaluations](https://github.com/TienEnChang/NTHU-1142-AdvCompNeuro/tree/main/v1_result/eval_results) and [MinAtar checkpoint metrics](https://github.com/TienEnChang/NTHU-1142-AdvCompNeuro/blob/main/analysis/minatar_breakout_checkpoint_eval.csv).
+- **Demonstrations:** [rollout videos](https://github.com/TienEnChang/NTHU-1142-AdvCompNeuro/tree/main/videos).
 
-```bash
-# L1b: leaky firing-rate dynamics
-PYTHONPATH=. python -m train_eval --task cartpole
-
-# Instantaneous-ReLU control on the L1b architecture
-PYTHONPATH=. python -m train_eval --task cartpole --instant_relu
-
-# Matched paper-style AD baseline and LIF-AD comparison models
-PYTHONPATH=. python -m train_eval --task cartpole --model_type ad_baseline
-PYTHONPATH=. python -m train_eval --task cartpole --model_type lif_ad
-
-# Compare the latter two runs from TensorBoard data
-PYTHONPATH=. python plot_cartpole_ad_vs_lif_ad.py
-```
-
-### MinAtar and SimpleGrid
-
-```bash
-PYTHONPATH=. python -m train_eval --task maze
-PYTHONPATH=. python -m train_eval --task minatar --game breakout
-```
-
-### Evaluate or record a checkpoint
-
-```bash
-PYTHONPATH=. python -m train_eval --task cartpole --model_type lif_ad --play --episodes 100
-PYTHONPATH=. python -m record --task minatar --game breakout --episodes 3 --max_steps 500 --output minatar_breakout_l1b.mp4
-```
-
-Evaluation writes per-episode CSV and JSON summaries to `v1_result/eval_results`
-unless `--eval_output` is supplied.
-
-## Model families
-
-All variants retain AD's per-layer prediction heads and local losses. For layer
-`l`, the target and error are:
-
-```text
-Y_l = r + gamma * max_a Q_target,l(s_next, a)
-delta_l = Y_l - Q_l(s, a)
-loss = sum_l loss_fn(delta_l)
-```
-
-Layer outputs passed to other layers, and recurrent state passed between sampled
-timesteps, use `stop_gradient`. This prevents cross-layer backpropagation and
-backpropagation through time (BPTT). Actions use the mean Q-value across layers.
-
-### AD baseline
-
-`--model_type ad_baseline` uses an instantaneous ReLU hidden state and the
-top-down AD input form:
-
-```text
-u_t[l] = concat(h_t[l-1], h_(t-1)[l+1])
-h_t[l] = ReLU(W_in[l] * u_t[l] + b_in[l])
-```
-
-It is the direct reference for LIF-AD on CartPole, with `net_arch=[128, 96, 96]`.
-
-### L1b firing-rate model
-
-The default `--model_type l1b` uses leaky-integrator rates:
-
-```text
-drive_t = W_in * x_t
-f_t     = ReLU(drive_t)
-r_t     = r_(t-1) + (dt/tau) * (-r_(t-1) + f_t)
-h_t     = norm(r_t)
-```
-
-`dt_over_tau` controls the memory timescale (default `0.5`). The `--instant_relu`
-flag removes this integration to provide the L1b control.
-
-### LIF-AD
-
-`--model_type lif_ad` integrates a constant input over `K` internal LIF steps,
-then exposes the spike count as a rate. Its default CartPole configuration is
-`net_arch=[128, 96, 96]`, `K=30`, `R=3`, `dk_over_tau=0.5`, `V_th=1`, and
-`V_reset=0`. The forward pass emits hard spikes; training uses a straight-through
-sigmoid surrogate at the threshold.
-
-Use `--lif_k`, `--lif_r`, `--lif_dk_over_tau`, `--lif_v_th`, and
-`--lif_v_reset` to change these parameters.
-
-## Defaults by task
-
-`configure_for_task()` in `train_eval.py` owns the defaults.
-
-| Parameter | SimpleGrid | MinAtar | CartPole |
-|---|---:|---:|---:|
-| Network | `[64, 64]` | `[400, 200, 200]` | `[128, 96, 96]` |
-| Batch size | 32 | 512 | 512 |
-| Replay capacity | 10,000 | 5,000,000 | 4,000,000 |
-| Training steps | 30,000 | 5,000,000 | 4,000,000 |
-| Optimizer / loss | RMSProp / Huber | Adam / MSE | Adam / MSE |
-| Connections | forward | forward | forward + recurrent + skip |
-| Context window | 3 | 3 | 10 |
-
-The MinAtar setup follows the paper's scale closely, but its learning-rate
-schedule is exponential decay rather than the paper's warm-up plus cosine
-schedule. A 5-million-entry replay buffer requires about 8 GB of system RAM;
-on smaller machines, start with `--memory_size 1000000`.
-
-## Results so far
-
-These are useful checkpoints, not a statistical claim: each reported result is
-from one seed or one checkpoint family.
-
-| Task / variant | Evaluation | Observed result |
-|---|---|---:|
-| CartPole AD baseline | 100 greedy episodes | mean return **500.00** |
-| CartPole LIF-AD | 100 greedy episodes | mean return **499.99** |
-| MinAtar Breakout L1b (older 128-unit run) | 30 greedy episodes | mean about **5.7**, max 7 |
-| MinAtar Breakout instant-ReLU control (older run) | 30 greedy episodes | mean about **4.2** |
-
-Committed CartPole artefacts include
-`v1_result/cartpole_ad_vs_lif_ad_analysis/cartpole_ad_vs_lif_ad_return_loss.png`
-and the evaluation summaries under `v1_result/eval_results/`. Repeat each
-condition across 3–5 seeds before drawing performance conclusions.
-
-## GPU and runtime
-
-For a full MinAtar run, install the GPU requirements and verify TensorFlow sees a
-device:
-
-```bash
-pip install -r requirements-gpu.txt
-python -c "import tensorflow as tf; print(tf.config.list_physical_devices('GPU'))"
-```
-
-GPU is enabled by default; set `AD_FORCE_CPU=1` to force CPU execution. A
-paper-size MinAtar run measured about 80–90 environment steps/s on an Apple M4
-CPU (roughly 16 hours for 5M steps). Benchmark with `--max_step 50000` before a
-long run.
-
-## Repository map
-
-```text
-train_eval.py                     Training, evaluation, task configurations
-record.py                         Render a checkpoint rollout to MP4/GIF
-plot_cartpole_ad_vs_lif_ad.py     Plot CartPole comparison metrics
-analyze_checkpoints.py            Checkpoint analysis helper
-v1/agent.py                       AD cells, model graph, and training loop
-v1/envs.py                        SimpleGrid, MinAtar, and CartPole adapters
-v1/history.py                     Observation-window handling
-v1/replay_memory.py               Contiguous-sequence replay buffer
-tests/                            Environment and model-graph tests
-```
-
-Checkpoints live in `checkpoints/`; TensorBoard logs in `logs/`; recordings in
-`videos/`. Training resumes from the latest checkpoint for the same configuration.
-
-## Next steps
-
-1. Repeat the CartPole comparison across seeds and report learning speed,
-   variance, and final return—not only best checkpoint return.
-2. Run the matched variants on MinAtar at a practical scale, then the full
-   paper-scale setting where compute permits.
-3. Add stateful single-step inference so L1b membrane state can persist through
-   a complete deployment episode with `--context_size 1`.
-4. Only after that comparison is established, explore more biologically local
-   learning (three-factor eligibility rules) and circuit constraints such as
-   E/I separation or divisive normalization.
-
-## Important scope note
-
-The paper's core contribution is distributed local TD error, not spiking neurons,
-membrane time constants, eligibility traces, or cortical circuit constraints.
-Those features are extensions or future work in this repository.
+Developed collaboratively by 張添恩, 呂菁菁, 周峻廷, and 范其瑋.
