@@ -86,7 +86,7 @@ delta_l = Y_l - Q_online,l(s, action)
 Without Double DQN, the target uses the maximum next-state target Q-value. The total loss sums the layer losses. Layer inputs and recurrent state are passed through `stop_gradient`, preventing cross-layer backpropagation and backpropagation through time; optimization still uses gradients within each layer.
 
 - **AD baseline:** instantaneous ReLU activity, with input from the layer below and previous activity from the layer above.
-- **L1b:** leaky firing rates follow `r_t = r_prev + (dt/tau) * (-r_prev + ReLU(drive_t))`, with normalization determined by the task. `--instant_relu` removes the temporal integration.
+- **L1b:** leaky firing rates follow `r_t = r_prev + (dt/tau) * (-r_prev + ReLU(drive_t))`, with normalization determined by the task. `--dt_over_tau` sets the integration rate (default `0.5`); `--instant_relu` removes the temporal integration.
 - **Python LIF-AD:** hidden activity is the spike count divided by `K`, with surrogate gradients for learning. CartPole defaults include `[128, 96, 96]` layers, `K=30`, `R=3`, `dk/tau=0.5`, threshold 1, and reset 0. The `--lif_*` arguments expose the LIF settings.
 
 The following task defaults are defined by `configure_for_task()` in `train_eval.py`:
@@ -99,6 +99,7 @@ The following task defaults are defined by `configure_for_task()` in `train_eval
 | Training steps | 30,000 | 5,000,000 | 4,000,000 |
 | Learning starts after | 500 | 5,000 | 50,000 |
 | Context window | 3 | 3 | 10 |
+| Connections | forward | forward | forward + recurrent + skip |
 | Optimizer / loss | RMSProp / Huber | Adam / MSE | Adam / MSE |
 
 ## Running Experiments
@@ -148,7 +149,3 @@ python -c "import tensorflow as tf; print(tf.config.list_physical_devices('GPU')
 ```
 
 Use `AD_FORCE_CPU=1` to force CPU execution. MinAtar defaults to a five-million-entry replay buffer; reduce it with `--memory_size 1000000` when needed. A shorter `--max_step` limits training duration. No hardware-independent training-time estimate is assumed here.
-
-## Original Project Notes
-
-The [original root README](archive/README-original.md) from the initial review snapshot is preserved unchanged for historical reference. It may describe different experiment settings or older results; use the current README and the version notes here for the presentation-aligned summary.

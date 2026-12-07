@@ -50,7 +50,6 @@ This starts a small SimpleGrid run with the repository's Python implementation. 
 - **Experiment guide:** [training, evaluation, recording, and checkpoint handling](docs/project-documentation.md#running-experiments).
 - **Runtime setup:** [GPU configuration, CPU mode, and replay-buffer sizing](docs/project-documentation.md#runtime-configuration).
 - **Core implementation:** [training and task configuration](https://github.com/TienEnChang/NTHU-1142-AdvCompNeuro/blob/main/train_eval.py) and [AD model code](https://github.com/TienEnChang/NTHU-1142-AdvCompNeuro/blob/main/v1/agent.py).
-- **Historical instructions:** [original README](docs/archive/README-original.md).
 
 ## Resources
 
