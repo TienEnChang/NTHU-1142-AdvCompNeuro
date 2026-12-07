@@ -1,5 +1,11 @@
 # Artificial Dopamine: Rate and Spiking Variants
 
+
+Developed collaboratively by 張添恩, 呂菁菁, 周峻廷, and 范其瑋
+as a final project for Advanced Computational Neuroscience at National
+Tsing Hua University, this project explores dopamine-inspired reinforcement
+learning in biologically inspired neural networks.
+
 This repository studies whether temporal neuron dynamics can be added to
 **Artificial Dopamine (AD)** without giving up its distributed temporal-difference
 (TD) learning rule. It implements and compares three AD model families:
